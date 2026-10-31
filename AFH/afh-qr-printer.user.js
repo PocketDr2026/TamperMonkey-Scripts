@@ -1,8 +1,9 @@
+
 // ==UserScript==
 // @name         AFH - Available Dogs Sign PDF Generator
 // @namespace    https://aforeverhome.org/
-// @version      1.2.1
-// @description  Create a printable PDF with one AFH dog sign per page, including a QR code to the dog's profile
+// @version      1.3.4
+// @description  Printable AFH dog signs with seasonal illustrations
 // @author       Hunter Mihalick (PocketDr2026), Leslie Bloxam
 // @homepageURL  https://github.com/PocketDr2026/TamperMonkey-Scripts
 // @supportURL   https://github.com/PocketDr2026/TamperMonkey-Scripts/issues
@@ -13,1419 +14,1304 @@
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js
 // @grant        GM_xmlhttpRequest
-// @connect      raw.githubusercontent.com
+// @connect      afh-application.vercel.app
 // @run-at       document-idle
 // ==/UserScript==
 
 (function () {
     'use strict';
 
-    // =========================================================================
-    // CONFIGURATION
-    // =========================================================================
+    const VERSION = '1.3.4';
+    const BASE = 'https://aforeverhome.org';
+    const GALLERY = BASE + '/available-dogs/';
+    const LOGO_URL =
+        'https://afh-application.vercel.app/afh-logo.png';
 
-    const SCRIPT_VERSION = '1.2.1';
+    const THEMES = {
+        classic: {
+            label: 'Classic',
+            accent: '#777777'
+        },
+        halloween: {
+            label: 'Halloween',
+            accent: '#ed510d'
+        },
+        thanksgiving: {
+            label: 'Thanksgiving',
+            accent: '#b3521a'
+        },
+        christmas: {
+            label: 'Christmas',
+            accent: '#17683c'
+        }
+    };
 
-    const BASE_URL = 'https://aforeverhome.org';
-    const GALLERY_URL = `${BASE_URL}/available-dogs/`;
+    // ==================================================
+    // TOOLBAR
+    // ==================================================
 
-    /*
-     * Clean Leslie template stored in GitHub.
-     *
-     * Current GitHub filename:
-     * leslie-template-clean (1).pdf
-     */
-    const TEMPLATE_URL =
-        'https://raw.githubusercontent.com/' +
-        'PocketDr2026/TamperMonkey-Scripts/' +
-        'main/AFH/leslie-template-clean%20(1).pdf';
+    if (document.getElementById('afh-dog-sign-toolbar')) {
+        return;
+    }
 
-    const MAX_PAGES = 100;
+    const toolbar = document.createElement('div');
+    toolbar.id = 'afh-dog-sign-toolbar';
 
-    // Small delay so we do not hammer the AFH website.
-    const REQUEST_DELAY_MS = 150;
-
-    // =========================================================================
-    // CREATE BUTTON
-    // =========================================================================
-
-    const button = document.createElement('button');
-
-    button.id = 'afh-dog-sign-pdf-button';
-    button.textContent = '🐾 Create Dog Sign PDF';
-
-    Object.assign(button.style, {
+    Object.assign(toolbar.style, {
         position: 'fixed',
         top: '20px',
         right: '20px',
         zIndex: '999999',
-        padding: '14px 20px',
+        display: 'flex',
+        gap: '8px',
+        padding: '10px',
+        alignItems: 'center',
+        background: '#ffffff',
+        border: '1px solid #cccccc',
+        borderRadius: '10px',
+        boxShadow: '0 4px 14px rgba(0,0,0,.3)',
+        fontFamily: 'Arial,sans-serif'
+    });
+
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Seasonal template');
+
+    [
+        ['classic', '🐾 Classic'],
+        ['halloween', '🎃 Halloween'],
+        ['thanksgiving', '🦃 Thanksgiving'],
+        ['christmas', '🎄 Christmas']
+    ].forEach(([value, label]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        select.appendChild(option);
+    });
+
+    Object.assign(select.style, {
+        padding: '11px',
+        fontSize: '15px',
+        borderRadius: '6px',
+        background: '#ffffff',
+        color: '#111111'
+    });
+
+    const button = document.createElement('button');
+    button.textContent = '🐾 Create Dog Sign PDF';
+
+    Object.assign(button.style, {
+        padding: '12px 16px',
         background: '#17365d',
         color: '#ffffff',
-        border: '2px solid #ffffff',
-        borderRadius: '10px',
-        fontFamily: 'Arial, sans-serif',
-        fontSize: '16px',
+        border: 'none',
+        borderRadius: '7px',
+        fontSize: '15px',
         fontWeight: 'bold',
-        cursor: 'pointer',
-        boxShadow: '0 4px 14px rgba(0,0,0,0.35)'
+        cursor: 'pointer'
     });
 
-    button.addEventListener('mouseenter', () => {
-        if (!button.disabled) {
-            button.style.background = '#244d80';
-        }
-    });
+    toolbar.append(select, button);
+    document.body.appendChild(toolbar);
 
-    button.addEventListener('mouseleave', () => {
-        if (!button.disabled) {
-            button.style.background = '#17365d';
-        }
-    });
+    button.addEventListener('click', generate);
 
-    document.body.appendChild(button);
+    function status(message, busy = true) {
+        button.textContent = message;
+        button.disabled = busy;
+        select.disabled = busy;
+        button.style.opacity = busy ? '0.8' : '1';
+    }
 
-    button.addEventListener('click', createDogSignPdf);
+    function reset() {
+        status('🐾 Create Dog Sign PDF', false);
+    }
 
-    // =========================================================================
+    function sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    // ==================================================
     // MAIN
-    // =========================================================================
+    // ==================================================
 
-    async function createDogSignPdf() {
+    async function generate() {
         try {
-            setButtonState(
-                'Finding available dogs...',
-                true
-            );
-
-            if (typeof PDFLib === 'undefined') {
+            if (
+                typeof PDFLib === 'undefined' ||
+                typeof qrcode === 'undefined'
+            ) {
                 throw new Error(
-                    'The PDF library did not load. Refresh the page and try again.'
+                    'PDF or QR library did not load. Refresh.'
                 );
             }
 
-            if (typeof qrcode === 'undefined') {
-                throw new Error(
-                    'The QR code library did not load. Refresh the page and try again.'
-                );
+            const theme = select.value;
+
+            status('Finding available dogs...');
+            const ids = await collectDogIds();
+
+            if (!ids.length) {
+                throw new Error('No available dogs found.');
             }
-
-            // -----------------------------------------------------------------
-            // FIND ALL DOG IDS
-            // -----------------------------------------------------------------
-
-            const dogIds =
-                await collectAllDogIds();
-
-            if (!dogIds.length) {
-                throw new Error(
-                    'No available dogs were found on the AFH website.'
-                );
-            }
-
-            console.log(
-                `[AFH PDF] Found ${dogIds.length} available dogs.`
-            );
-
-            // -----------------------------------------------------------------
-            // READ DOG PROFILES
-            // -----------------------------------------------------------------
 
             const dogs = [];
 
-            for (
-                let i = 0;
-                i < dogIds.length;
-                i++
-            ) {
-                setButtonState(
-                    `Reading dog ${i + 1} of ${dogIds.length}...`,
-                    true
+            for (let i = 0; i < ids.length; i++) {
+                status(
+                    `Reading dog ${i + 1} of ${ids.length}...`
                 );
 
                 try {
-                    const dog =
-                        await getDogDetails(
-                            dogIds[i]
-                        );
-
-                    if (dog) {
-                        dogs.push(dog);
-                    }
-
+                    dogs.push(await getDog(ids[i]));
                 } catch (error) {
                     console.error(
-                        `[AFH PDF] Could not read dog ${dogIds[i]}:`,
+                        '[AFH] Dog lookup failed:',
+                        ids[i],
                         error
                     );
                 }
 
-                await sleep(
-                    REQUEST_DELAY_MS
-                );
+                await sleep(150);
             }
 
             if (!dogs.length) {
                 throw new Error(
-                    'Dog listings were found, but their profile information could not be read.'
+                    'No dog profiles could be loaded.'
                 );
             }
 
-            // Alphabetical ordering.
-            dogs.sort(
-                (a, b) =>
-                    a.name.localeCompare(
-                        b.name,
-                        undefined,
-                        {
-                            sensitivity: 'base'
-                        }
-                    )
+            dogs.sort((a, b) =>
+                a.name.localeCompare(b.name)
             );
 
-            // -----------------------------------------------------------------
-            // DOWNLOAD CLEAN TEMPLATE
-            // -----------------------------------------------------------------
+            status('Loading AFH logo...');
+            const logoBytes = await loadLogo();
 
-            setButtonState(
-                'Loading Leslie’s template...',
-                true
+            status('Building PDF...');
+            const bytes = await buildPdf(
+                dogs,
+                theme,
+                logoBytes
             );
 
-            const templateBytes =
-                await loadTemplatePdf();
+            const now = new Date();
 
-            // -----------------------------------------------------------------
-            // BUILD PDF
-            // -----------------------------------------------------------------
-
-            setButtonState(
-                `Creating ${dogs.length} dog signs...`,
-                true
-            );
-
-            const pdfBytes =
-                await buildCombinedPdf(
-                    dogs,
-                    templateBytes
-                );
-
-            // -----------------------------------------------------------------
-            // DOWNLOAD FINISHED PDF
-            // -----------------------------------------------------------------
-
-            const today =
-                getLocalDateString();
+            const date = [
+                now.getFullYear(),
+                String(now.getMonth() + 1).padStart(2, '0'),
+                String(now.getDate()).padStart(2, '0')
+            ].join('-');
 
             downloadPdf(
-                pdfBytes,
-                `AFH-Dog-Signs-${today}.pdf`
+                bytes,
+                `AFH-Dog-Signs-${theme}-${date}.pdf`
             );
 
-            setButtonState(
-                `✓ Created ${dogs.length} dog signs!`,
-                true
-            );
-
-            setTimeout(
-                () => {
-                    setButtonState(
-                        '🐾 Create Dog Sign PDF',
-                        false
-                    );
-                },
-                4000
-            );
+            status(`✓ Created ${dogs.length} signs!`);
+            setTimeout(reset, 4000);
 
         } catch (error) {
-            console.error(
-                '[AFH PDF] Generator error:',
-                error
-            );
+            console.error('[AFH] Generator error:', error);
 
             alert(
-                'AFH Dog Sign PDF Generator\n\n' +
-                'There was a problem creating the PDF.\n\n' +
-                (error?.message || error)
+                'AFH Dog Sign Generator\n\n' +
+                (error.message || String(error))
             );
 
-            setButtonState(
-                '🐾 Create Dog Sign PDF',
-                false
-            );
+            reset();
         }
     }
 
-    // =========================================================================
-    // FIND ALL AVAILABLE DOGS
-    // =========================================================================
+    // ==================================================
+    // AVAILABLE DOG LOOKUP
+    // ==================================================
 
-    async function collectAllDogIds() {
-        const seenIds =
-            new Set();
+    async function collectDogIds() {
+        const seen = new Set();
 
-        for (
-            let page = 1;
-            page <= MAX_PAGES;
-            page++
-        ) {
-            setButtonState(
-                `Checking available dogs page ${page}...`,
-                true
-            );
+        for (let page = 1; page <= 100; page++) {
+            status(`Checking gallery page ${page}...`);
 
-            const url =
-                new URL(
-                    GALLERY_URL
-                );
+            const url = new URL(GALLERY);
 
-            url.searchParams.set(
-                'per_page',
-                '9'
-            );
+            url.searchParams.set('per_page', '9');
+            url.searchParams.set('sort', 'name');
+            url.searchParams.set('sort_dir', 'asc');
+            url.searchParams.set('page_num', String(page));
 
-            url.searchParams.set(
-                'sort',
-                'name'
-            );
-
-            url.searchParams.set(
-                'sort_dir',
-                'asc'
-            );
-
-            url.searchParams.set(
-                'page_num',
-                String(page)
-            );
-
-            const response =
-                await fetch(
-                    url.toString(),
-                    {
-                        credentials:
-                            'same-origin',
-
-                        cache:
-                            'no-store'
-                    }
-                );
+            const response = await fetch(url, {
+                credentials: 'same-origin',
+                cache: 'no-store'
+            });
 
             if (!response.ok) {
                 throw new Error(
-                    `Available Dogs page ${page} returned HTTP ${response.status}.`
+                    `Gallery HTTP ${response.status}`
                 );
             }
 
-            const html =
-                await response.text();
-
-            const parsed =
-                new DOMParser()
-                    .parseFromString(
-                        html,
-                        'text/html'
-                    );
-
-            const pageIds =
-                extractDogIds(
-                    parsed
-                );
-
-            console.log(
-                `[AFH PDF] Gallery page ${page}:`,
-                pageIds
+            const doc = new DOMParser().parseFromString(
+                await response.text(),
+                'text/html'
             );
 
-            if (!pageIds.length) {
-                break;
-            }
+            const ids = new Set();
 
-            let newDogs = 0;
+            doc.querySelectorAll('a[href]').forEach(link => {
+                const href = link.getAttribute('href');
 
-            for (
-                const id of pageIds
-            ) {
-                if (
-                    !seenIds.has(id)
-                ) {
-                    seenIds.add(id);
-                    newDogs++;
+                if (!href || !href.includes('afh-single')) {
+                    return;
+                }
+
+                try {
+                    const id = new URL(
+                        href,
+                        BASE
+                    ).searchParams.get('id');
+
+                    if (id && /^\d+$/.test(id)) {
+                        ids.add(id);
+                    }
+                } catch (_) {
+                    // Ignore invalid links.
+                }
+            });
+
+            if (!ids.size) break;
+
+            let added = 0;
+
+            for (const id of ids) {
+                if (!seen.has(id)) {
+                    seen.add(id);
+                    added++;
                 }
             }
 
-            /*
-             * AFH can return/repeat the final page when requesting
-             * a page beyond the actual last page.
-             */
-            if (newDogs === 0) {
-                break;
-            }
+            if (!added) break;
 
-            await sleep(
-                REQUEST_DELAY_MS
-            );
+            await sleep(150);
         }
 
-        return Array.from(
-            seenIds
-        );
+        return [...seen];
     }
 
-    // =========================================================================
-    // EXTRACT DOG IDS FROM AVAILABLE DOGS PAGE
-    // =========================================================================
+    async function getDog(id) {
+        const url =
+            `${BASE}/afh-single-dog/?id=${encodeURIComponent(id)}`;
 
-    function extractDogIds(doc) {
-        const ids =
-            new Set();
-
-        const links =
-            doc.querySelectorAll(
-                'a[href]'
-            );
-
-        for (
-            const link of links
-        ) {
-            const rawHref =
-                link.getAttribute(
-                    'href'
-                );
-
-            if (!rawHref) {
-                continue;
-            }
-
-            if (
-                !rawHref.includes(
-                    'afh-single'
-                )
-            ) {
-                continue;
-            }
-
-            try {
-                const url =
-                    new URL(
-                        rawHref,
-                        BASE_URL
-                    );
-
-                const id =
-                    url.searchParams.get(
-                        'id'
-                    );
-
-                if (
-                    id &&
-                    /^\d+$/.test(id)
-                ) {
-                    ids.add(id);
-                }
-
-            } catch (error) {
-                console.warn(
-                    '[AFH PDF] Could not parse dog link:',
-                    rawHref
-                );
-            }
-        }
-
-        return Array.from(
-            ids
-        );
-    }
-
-    // =========================================================================
-    // READ DOG PROFILE
-    // =========================================================================
-
-    async function getDogDetails(id) {
-        const profileUrl =
-            `${BASE_URL}/afh-single-dog/?id=${encodeURIComponent(id)}`;
-
-        console.log(
-            `[AFH PDF] Reading dog ${id}: ${profileUrl}`
-        );
-
-        const response =
-            await fetch(
-                profileUrl,
-                {
-                    credentials:
-                        'same-origin',
-
-                    cache:
-                        'no-store'
-                }
-            );
+        const response = await fetch(url, {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
 
         if (!response.ok) {
             throw new Error(
-                `Dog ${id} returned HTTP ${response.status}.`
+                `Dog ${id}: HTTP ${response.status}`
             );
         }
 
-        const html =
-            await response.text();
+        const doc = new DOMParser().parseFromString(
+            await response.text(),
+            'text/html'
+        );
 
-        const parsed =
-            new DOMParser()
-                .parseFromString(
-                    html,
-                    'text/html'
-                );
+        const name = (
+            doc.querySelector('h1')?.textContent ||
+            `AFH Dog ${id}`
+        ).replace(/\s+/g, ' ').trim();
 
-        // ---------------------------------------------------------------------
-        // NAME
-        // ---------------------------------------------------------------------
+        const body = doc.body.cloneNode(true);
 
-        let name =
-            parsed
-                .querySelector('h1')
-                ?.textContent
-                ?.replace(
-                    /\s+/g,
-                    ' '
-                )
-                ?.trim();
+        body.querySelectorAll(
+            'script,style,noscript'
+        ).forEach(node => node.remove());
 
-        if (!name) {
-            name =
-                `AFH Dog ${id}`;
-        }
+        body.querySelectorAll(
+            'br,p,div,li,h1,h2,h3,tr'
+        ).forEach(node => {
+            node.insertAdjacentText('beforebegin', '\n');
+        });
 
-        // ---------------------------------------------------------------------
-        // TURN PROFILE INTO CLEAN TEXT LINES
-        // ---------------------------------------------------------------------
+        const lines = body.textContent
+            .split('\n')
+            .map(s => s.replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
 
-        const textLines =
-            (
-                parsed.body
-                    ?.innerText ||
-                ''
-            )
-                .split('\n')
-                .map(
-                    line =>
-                        line
-                            .replace(
-                                /\s+/g,
-                                ' '
-                            )
-                            .trim()
-                )
-                .filter(Boolean);
+        const text = lines.join('\n');
 
-        let sex = '';
-        let dob = '';
-        let breed = '';
+        let sex = 'sex unavailable';
+        let dob = 'date unavailable';
+        let breed = 'Breed information unavailable';
+        let detailsIndex = -1;
 
-        let detailsLineIndex =
-            -1;
-
-        // ---------------------------------------------------------------------
-        // SEX + DOB
-        // ---------------------------------------------------------------------
-
-        for (
-            let i = 0;
-            i < textLines.length;
-            i++
-        ) {
-            const line =
-                textLines[i];
-
-            const match =
-                line.match(
-                    /\b(Male|Female)\b(?:\s*\([^)]*\))?.*?Date of Birth:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i
-                );
+        for (let i = 0; i < lines.length; i++) {
+            const match = lines[i].match(
+                /\b(Male|Female)\b(?:\s*\([^)]*\))?.*?Date of Birth:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i
+            );
 
             if (match) {
-                sex =
-                    match[1]
-                        .toLowerCase();
-
-                dob =
-                    normalizeDate(
-                        match[2]
-                    );
-
-                detailsLineIndex =
-                    i;
-
+                sex = match[1].toLowerCase();
+                dob = normalizeDate(match[2]);
+                detailsIndex = i;
                 break;
             }
         }
 
-        // ---------------------------------------------------------------------
-        // BREED
-        // ---------------------------------------------------------------------
+        if (sex === 'sex unavailable') {
+            const match = text.match(/\b(Male|Female)\b/i);
+            if (match) sex = match[1].toLowerCase();
+        }
 
-        if (
-            detailsLineIndex >= 0
-        ) {
+        if (dob === 'date unavailable') {
+            const match = text.match(
+                /Date of Birth:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i
+            );
+
+            if (match) dob = normalizeDate(match[1]);
+        }
+
+        if (detailsIndex >= 0) {
             for (
-                let i =
-                    detailsLineIndex + 1;
-
-                i <
-                textLines.length;
-
+                let i = detailsIndex + 1;
+                i < lines.length;
                 i++
             ) {
-                const candidate =
-                    textLines[i];
+                const candidate = lines[i];
 
                 if (
-                    !candidate ||
-                    candidate === name
+                    candidate === name ||
+                    /^Meet /i.test(candidate) ||
+                    /^Request Info/i.test(candidate)
                 ) {
                     continue;
                 }
 
-                if (
-                    candidate.startsWith(
-                        'Meet '
-                    )
-                ) {
-                    continue;
-                }
-
-                if (
-                    candidate.startsWith(
-                        'Request Info'
-                    )
-                ) {
-                    continue;
-                }
-
-                breed =
-                    candidate;
-
+                breed = candidate;
                 break;
             }
         }
 
-        // ---------------------------------------------------------------------
-        // FALLBACK SEX
-        // ---------------------------------------------------------------------
-
-        if (!sex) {
-            const fullText =
-                textLines.join(
-                    '\n'
-                );
-
-            const sexMatch =
-                fullText.match(
-                    /\b(Male|Female)\b/i
-                );
-
-            if (sexMatch) {
-                sex =
-                    sexMatch[1]
-                        .toLowerCase();
-            }
-        }
-
-        // ---------------------------------------------------------------------
-        // FALLBACK DOB
-        // ---------------------------------------------------------------------
-
-        if (!dob) {
-            const fullText =
-                textLines.join(
-                    '\n'
-                );
-
-            const dobMatch =
-                fullText.match(
-                    /Date of Birth:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i
-                );
-
-            if (dobMatch) {
-                dob =
-                    normalizeDate(
-                        dobMatch[1]
-                    );
-            }
-        }
-
-        // ---------------------------------------------------------------------
-        // FALLBACK BREED
-        // ---------------------------------------------------------------------
-
-        if (!breed) {
-            breed =
-                'Breed information unavailable';
-        }
-
-        const dog = {
+        return {
             id,
             name,
             breed,
-            sex:
-                sex ||
-                'sex unavailable',
-
-            dob:
-                dob ||
-                'date unavailable',
-
-            url:
-                profileUrl
-        };
-
-        console.log(
-            '[AFH PDF] Dog:',
-            dog
-        );
-
-        return dog;
-    }
-
-    // =========================================================================
-    // DOWNLOAD CLEAN LESLIE TEMPLATE
-    // =========================================================================
-
-    function loadTemplatePdf() {
-        return new Promise(
-            (
-                resolve,
-                reject
-            ) => {
-
-                GM_xmlhttpRequest({
-                    method:
-                        'GET',
-
-                    url:
-                        TEMPLATE_URL,
-
-                    responseType:
-                        'arraybuffer',
-
-                    onload:
-                        response => {
-
-                            if (
-                                response.status >= 200 &&
-                                response.status < 300
-                            ) {
-                                resolve(
-                                    new Uint8Array(
-                                        response.response
-                                    )
-                                );
-
-                                return;
-                            }
-
-                            reject(
-                                new Error(
-                                    'Could not download Leslie’s PDF template from GitHub. ' +
-                                    `HTTP ${response.status}`
-                                )
-                            );
-                        },
-
-                    onerror:
-                        error => {
-
-                            console.error(
-                                '[AFH PDF] Template download failed:',
-                                error
-                            );
-
-                            reject(
-                                new Error(
-                                    'Could not download Leslie’s PDF template from GitHub.'
-                                )
-                            );
-                        }
-                });
-            }
-        );
-    }
-
-    // =========================================================================
-    // BUILD COMBINED PDF
-    // =========================================================================
-
-    async function buildCombinedPdf(
-        dogs,
-        templateBytes
-    ) {
-        const {
-            PDFDocument,
-            StandardFonts,
-            rgb
-        } = PDFLib;
-
-        const outputPdf =
-            await PDFDocument.create();
-
-        // ---------------------------------------------------------------------
-        // LOAD CLEAN BACKGROUND
-        // ---------------------------------------------------------------------
-
-        const embeddedPages =
-            await outputPdf.embedPdf(
-                templateBytes,
-                [0]
-            );
-
-        if (
-            !embeddedPages.length
-        ) {
-            throw new Error(
-                'Leslie’s template does not contain a usable page.'
-            );
-        }
-
-        const templatePage =
-            embeddedPages[0];
-
-        const pageWidth =
-            templatePage.width;
-
-        const pageHeight =
-            templatePage.height;
-
-        // ---------------------------------------------------------------------
-        // FONTS
-        //
-        // Leslie's original design uses a bold serif-style name and a clean
-        // sans-serif body font. These standard PDF fonts approximate that
-        // style without requiring outside font files.
-        // ---------------------------------------------------------------------
-
-        const nameFont =
-            await outputPdf.embedFont(
-                StandardFonts.TimesRomanBold
-            );
-
-        const bodyFont =
-            await outputPdf.embedFont(
-                StandardFonts.Helvetica
-            );
-
-        const black =
-            rgb(
-                0,
-                0,
-                0
-            );
-
-        const white =
-            rgb(
-                1,
-                1,
-                1
-            );
-
-        // ---------------------------------------------------------------------
-        // CREATE ONE PAGE PER DOG
-        // ---------------------------------------------------------------------
-
-        for (
-            let index = 0;
-            index < dogs.length;
-            index++
-        ) {
-            const dog =
-                dogs[index];
-
-            setButtonState(
-                `Building page ${index + 1} of ${dogs.length}...`,
-                true
-            );
-
-            const page =
-                outputPdf.addPage([
-                    pageWidth,
-                    pageHeight
-                ]);
-
-            // Leslie's clean background.
-            page.drawPage(
-                templatePage,
-                {
-                    x: 0,
-                    y: 0,
-                    width:
-                        pageWidth,
-                    height:
-                        pageHeight
-                }
-            );
-
-            // -----------------------------------------------------------------
-            // DOG / LITTER NAME
-            //
-            // Original Leslie template position.
-            // -----------------------------------------------------------------
-
-            drawCenteredFittedText({
-                page,
-                text:
-                    dog.name,
-
-                font:
-                    nameFont,
-
-                preferredSize:
-                    72,
-
-                minimumSize:
-                    30,
-
-                maxWidth:
-                    520,
-
-                y:
-                    467,
-
-                color:
-                    black
-            });
-
-            // -----------------------------------------------------------------
-            // BREED
-            // -----------------------------------------------------------------
-
-            drawCenteredFittedText({
-                page,
-                text:
-                    dog.breed,
-
-                font:
-                    bodyFont,
-
-                preferredSize:
-                    36,
-
-                minimumSize:
-                    21,
-
-                maxWidth:
-                    500,
-
-                y:
-                    353,
-
-                color:
-                    black
-            });
-
-            // -----------------------------------------------------------------
-            // SEX
-            // -----------------------------------------------------------------
-
-            drawCenteredFittedText({
-                page,
-                text:
-                    dog.sex,
-
-                font:
-                    bodyFont,
-
-                preferredSize:
-                    36,
-
-                minimumSize:
-                    24,
-
-                maxWidth:
-                    300,
-
-                y:
-                    289,
-
-                color:
-                    black
-            });
-
-            // -----------------------------------------------------------------
-            // DOB
-            // -----------------------------------------------------------------
-
-            drawCenteredFittedText({
-                page,
-                text:
-                    `born ${dog.dob}`,
-
-                font:
-                    bodyFont,
-
-                preferredSize:
-                    36,
-
-                minimumSize:
-                    22,
-
-                maxWidth:
-                    430,
-
-                y:
-                    216,
-
-                color:
-                    black
-            });
-
-            // -----------------------------------------------------------------
-            // QR CODE
-            //
-            // Placed in the open lower-middle section above the AFH logo.
-            // -----------------------------------------------------------------
-
-            const qrPngBytes =
-                createQrPng(
-                    dog.url
-                );
-
-            const qrImage =
-                await outputPdf.embedPng(
-                    qrPngBytes
-                );
-
-            const qrSize =
-                82;
-
-            const qrX =
-                (
-                    pageWidth -
-                    qrSize
-                ) / 2;
-
-            const qrY =
-                105;
-
-            // Slightly larger white square behind it maintains the required
-            // QR quiet zone and keeps the code very easy for phones to scan.
-            page.drawRectangle({
-                x:
-                    qrX - 7,
-
-                y:
-                    qrY - 7,
-
-                width:
-                    qrSize + 14,
-
-                height:
-                    qrSize + 14,
-
-                color:
-                    white
-            });
-
-            page.drawImage(
-                qrImage,
-                {
-                    x:
-                        qrX,
-
-                    y:
-                        qrY,
-
-                    width:
-                        qrSize,
-
-                    height:
-                        qrSize
-                }
-            );
-        }
-
-        return await outputPdf.save();
-    }
-
-    // =========================================================================
-    // DRAW CENTERED TEXT THAT SHRINKS WHEN NECESSARY
-    // =========================================================================
-
-    function drawCenteredFittedText({
-        page,
-        text,
-        font,
-        preferredSize,
-        minimumSize,
-        maxWidth,
-        y,
-        color
-    }) {
-        let fontSize =
-            preferredSize;
-
-        while (
-            fontSize >
-                minimumSize &&
-            font.widthOfTextAtSize(
-                text,
-                fontSize
-            ) >
-                maxWidth
-        ) {
-            fontSize -= 1;
-        }
-
-        const textWidth =
-            font.widthOfTextAtSize(
-                text,
-                fontSize
-            );
-
-        const x =
-            (
-                page.getWidth() -
-                textWidth
-            ) / 2;
-
-        page.drawText(
-            text,
-            {
-                x,
-                y,
-                size:
-                    fontSize,
-                font,
-                color
-            }
-        );
-    }
-
-    // =========================================================================
-    // CREATE QR CODE
-    // =========================================================================
-
-    function createQrPng(
-        url
-    ) {
-        /*
-         * Error correction level H gives us excellent print/scanning
-         * reliability.
-         */
-        const qr =
-            qrcode(
-                0,
-                'H'
-            );
-
-        qr.addData(
+            sex,
+            dob,
             url
-        );
+        };
+    }
 
-        qr.make();
+    function normalizeDate(value) {
+        const p = value.split('/');
 
-        const moduleCount =
-            qr.getModuleCount();
+        return p.length === 3
+            ? `${Number(p[0])}/${Number(p[1])}/${p[2]}`
+            : value;
+    }
 
-        const moduleSize =
-            10;
+    // ==================================================
+    // OFFICIAL AFH LOGO
+    // ==================================================
 
-        const quietZone =
-            4;
+    function loadLogo() {
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: LOGO_URL,
+                responseType: 'arraybuffer',
 
-        const totalModules =
-            moduleCount +
-            (
-                quietZone *
+                onload: response => {
+                    const bytes = response.response
+                        ? new Uint8Array(response.response)
+                        : new Uint8Array();
+
+                    const isPng =
+                        bytes.length >= 8 &&
+                        bytes[0] === 137 &&
+                        bytes[1] === 80 &&
+                        bytes[2] === 78 &&
+                        bytes[3] === 71;
+
+                    if (response.status === 200 && isPng) {
+                        resolve(bytes);
+                    } else {
+                        reject(new Error(
+                            'Official AFH PNG logo could not ' +
+                            'be loaded from its configured URL.'
+                        ));
+                    }
+                },
+
+                onerror: () => reject(
+                    new Error(
+                        'Could not download the official AFH logo.'
+                    )
+                )
+            });
+        });
+    }
+
+    // ==================================================
+    // CANVAS ARTWORK
+    //
+    // IMPORTANT FIX:
+    // Draw illustrations on a browser canvas, then
+    // embed the resulting PNG in the PDF.
+    //
+    // No PDF SVG paths are used for holiday artwork.
+    // ==================================================
+
+    function makeArtwork(type, variant = 0) {
+        const canvas = document.createElement('canvas');
+
+        canvas.width = 160;
+        canvas.height = 160;
+
+        const ctx = canvas.getContext('2d');
+
+        if (!ctx) {
+            throw new Error('Canvas is unavailable.');
+        }
+
+        ctx.translate(80, 80);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        function ellipse(x, y, rx, ry, fill) {
+            ctx.beginPath();
+            ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+            ctx.fillStyle = fill;
+            ctx.fill();
+        }
+
+        function circle(x, y, r, fill) {
+            ellipse(x, y, r, r, fill);
+        }
+
+        function polygon(points, fill) {
+            ctx.beginPath();
+            ctx.moveTo(points[0][0], points[0][1]);
+
+            for (let i = 1; i < points.length; i++) {
+                ctx.lineTo(points[i][0], points[i][1]);
+            }
+
+            ctx.closePath();
+            ctx.fillStyle = fill;
+            ctx.fill();
+        }
+
+        function stroke(points, color, width = 3) {
+            ctx.beginPath();
+            ctx.moveTo(points[0][0], points[0][1]);
+
+            for (let i = 1; i < points.length; i++) {
+                ctx.lineTo(points[i][0], points[i][1]);
+            }
+
+            ctx.strokeStyle = color;
+            ctx.lineWidth = width;
+            ctx.stroke();
+        }
+
+        // ----------------------------------------------
+        // PAW PRINT
+        // ----------------------------------------------
+
+        if (type === 'paw') {
+            const ink = variant % 2
+                ? '#b8b8b8'
+                : '#626262';
+
+            ellipse(0, 19, 27, 23, ink);
+
+            ellipse(-34, -14, 12, 16, ink);
+            ellipse(-12, -31, 12, 17, ink);
+            ellipse(15, -31, 12, 17, ink);
+            ellipse(36, -13, 12, 16, ink);
+        }
+
+        // ----------------------------------------------
+        // HALLOWEEN PAW
+        // ----------------------------------------------
+
+        if (type === 'halloweenPaw') {
+            const ink = variant % 2
+                ? '#151515'
+                : '#e96816';
+
+            ellipse(0, 19, 27, 23, ink);
+
+            ellipse(-34, -14, 12, 16, ink);
+            ellipse(-12, -31, 12, 17, ink);
+            ellipse(15, -31, 12, 17, ink);
+            ellipse(36, -13, 12, 16, ink);
+        }
+
+        // ----------------------------------------------
+        // JACK-O'-LANTERN
+        // ----------------------------------------------
+
+        if (type === 'pumpkin') {
+            // Green stem.
+            stroke(
+                [[0, -45], [6, -68]],
+                '#286c2d',
+                9
+            );
+
+            // Pumpkin lobes.
+            ellipse(-25, 2, 30, 45, '#d84c08');
+            ellipse(25, 2, 30, 45, '#d84c08');
+            ellipse(0, 2, 36, 47, '#f47b15');
+
+            // Eyes.
+            polygon([
+                [-28, -10],
+                [-7, -10],
+                [-17, -28]
+            ], '#171717');
+
+            polygon([
+                [7, -10],
+                [28, -10],
+                [17, -28]
+            ], '#171717');
+
+            // Nose.
+            polygon([
+                [-7, 8],
+                [7, 8],
+                [0, -4]
+            ], '#171717');
+
+            // Smiling mouth.
+            ctx.beginPath();
+            ctx.moveTo(-30, 14);
+            ctx.quadraticCurveTo(0, 55, 30, 14);
+            ctx.lineTo(20, 19);
+            ctx.lineTo(13, 16);
+            ctx.lineTo(7, 26);
+            ctx.lineTo(-6, 26);
+            ctx.lineTo(-12, 16);
+            ctx.lineTo(-20, 19);
+            ctx.closePath();
+            ctx.fillStyle = '#171717';
+            ctx.fill();
+        }
+
+        // ----------------------------------------------
+        // THANKSGIVING TURKEY
+        // ----------------------------------------------
+
+        if (type === 'turkey') {
+            const featherColors = [
+                '#c23b20',
+                '#e56a17',
+                '#e9a32a',
+                '#b8431d',
+                '#e9a32a',
+                '#e56a17',
+                '#c23b20'
+            ];
+
+            for (let i = 0; i < 7; i++) {
+                const angle = -Math.PI + i * Math.PI / 6;
+
+                const x = Math.cos(angle) * 39;
+                const y = Math.sin(angle) * 39 + 2;
+
+                ctx.save();
+                ctx.translate(x, y);
+                ctx.rotate(angle + Math.PI / 2);
+                ellipse(0, 0, 17, 31, featherColors[i]);
+                ctx.restore();
+            }
+
+            // Body and wings.
+            ellipse(0, 21, 30, 39, '#8a4b2b');
+            ellipse(-22, 21, 12, 21, '#ad693b');
+            ellipse(22, 21, 12, 21, '#ad693b');
+
+            // Head.
+            circle(0, -18, 23, '#99532f');
+
+            // Eyes.
+            circle(-9, -23, 6, '#ffffff');
+            circle(9, -23, 6, '#ffffff');
+            circle(-8, -23, 3, '#171717');
+            circle(10, -23, 3, '#171717');
+
+            // Beak.
+            polygon([
+                [-10, -10],
+                [10, -10],
+                [0, 2]
+            ], '#f0b32d');
+
+            // Red wattle.
+            ellipse(9, 4, 5, 10, '#c62b26');
+
+            // Feet.
+            stroke(
+                [[-12, 54], [-12, 68]],
+                '#df871e',
+                4
+            );
+
+            stroke(
+                [[12, 54], [12, 68]],
+                '#df871e',
+                4
+            );
+
+            stroke(
+                [[-21, 68], [-12, 65], [-4, 68]],
+                '#df871e',
+                3
+            );
+
+            stroke(
+                [[4, 68], [12, 65], [21, 68]],
+                '#df871e',
+                3
+            );
+        }
+
+        // ----------------------------------------------
+        // AUTUMN LEAF
+        // ----------------------------------------------
+
+        if (type === 'leaf') {
+            const ink = variant % 2
+                ? '#c44723'
+                : '#e58b1e';
+
+            polygon([
+                [0, -57],
+                [12, -34],
+                [31, -42],
+                [27, -17],
+                [51, -9],
+                [31, 8],
+                [41, 31],
+                [12, 25],
+                [0, 52],
+                [-12, 25],
+                [-41, 31],
+                [-31, 8],
+                [-51, -9],
+                [-27, -17],
+                [-31, -42],
+                [-12, -34]
+            ], ink);
+
+            stroke(
+                [[0, -43], [0, 62]],
+                '#98511d',
+                3
+            );
+
+            stroke(
+                [[0, 0], [-23, -15]],
+                '#98511d',
                 2
             );
 
-        const canvas =
-            document.createElement(
-                'canvas'
+            stroke(
+                [[0, 13], [23, -8]],
+                '#98511d',
+                2
             );
+        }
 
-        canvas.width =
-            totalModules *
-            moduleSize;
+        // ----------------------------------------------
+        // CHRISTMAS TREE
+        // ----------------------------------------------
 
-        canvas.height =
-            totalModules *
-            moduleSize;
+        if (type === 'tree') {
+            // Trunk.
+            ctx.fillStyle = '#80502e';
+            ctx.fillRect(-9, 38, 18, 23);
 
-        const ctx =
-            canvas.getContext(
-                '2d'
-            );
+            // Three layers.
+            polygon([
+                [0, -57],
+                [-30, -11],
+                [30, -11]
+            ], '#14713c');
 
-        // White background.
-        ctx.fillStyle =
-            '#ffffff';
+            polygon([
+                [0, -37],
+                [-42, 18],
+                [42, 18]
+            ], '#168044');
 
-        ctx.fillRect(
-            0,
-            0,
-            canvas.width,
-            canvas.height
+            polygon([
+                [0, -14],
+                [-53, 44],
+                [53, 44]
+            ], '#126536');
+
+            // Ornaments.
+            [
+                [-16, -4, '#d6262e'],
+                [17, 1, '#e9b52c'],
+                [-27, 24, '#e9b52c'],
+                [4, 24, '#d6262e'],
+                [29, 28, '#d6262e'],
+                [-9, 41, '#d6262e']
+            ].forEach(([x, y, ink]) => {
+                circle(x, y, 5, ink);
+            });
+
+            // Star.
+            const points = [];
+
+            for (let i = 0; i < 10; i++) {
+                const angle =
+                    -Math.PI / 2 + i * Math.PI / 5;
+
+                const radius = i % 2 ? 9 : 19;
+
+                points.push([
+                    Math.cos(angle) * radius,
+                    -58 + Math.sin(angle) * radius
+                ]);
+            }
+
+            polygon(points, '#e6b12b');
+        }
+
+        // ----------------------------------------------
+        // WRAPPED CHRISTMAS PRESENT
+        // ----------------------------------------------
+
+        if (type === 'gift') {
+            // Green gift box.
+            ctx.fillStyle = '#168344';
+            ctx.fillRect(-42, -8, 84, 63);
+
+            // Lid.
+            ctx.fillStyle = '#106b36';
+            ctx.fillRect(-48, -19, 96, 18);
+
+            // Red ribbon.
+            ctx.fillStyle = '#d52a32';
+            ctx.fillRect(-8, -19, 16, 74);
+
+            // Horizontal ribbon.
+            ctx.fillRect(-42, 13, 84, 10);
+
+            // Bow loops.
+            ctx.save();
+            ctx.translate(-15, -31);
+            ctx.rotate(-0.35);
+            ellipse(0, 0, 18, 11, '#d52a32');
+            ctx.restore();
+
+            ctx.save();
+            ctx.translate(15, -31);
+            ctx.rotate(0.35);
+            ellipse(0, 0, 18, 11, '#d52a32');
+            ctx.restore();
+
+            circle(0, -24, 8, '#b91e29');
+
+            // Small gold dots.
+            circle(-28, 39, 3, '#e9bc43');
+            circle(28, 39, 3, '#e9bc43');
+        }
+
+        // Return a PNG, not an SVG.
+        return canvas.toDataURL('image/png');
+    }
+
+    // ==================================================
+    // EMBED ARTWORK INTO PDF
+    // ==================================================
+
+    async function createArtworkImages(pdf, theme) {
+        let types;
+
+        if (theme === 'classic') {
+            types = ['paw'];
+        } else if (theme === 'halloween') {
+            types = ['pumpkin', 'halloweenPaw'];
+        } else if (theme === 'thanksgiving') {
+            types = ['turkey', 'leaf'];
+        } else {
+            types = ['tree', 'gift'];
+        }
+
+        const images = {};
+
+        for (const type of types) {
+            images[type] = [
+                await pdf.embedPng(makeArtwork(type, 0)),
+                await pdf.embedPng(makeArtwork(type, 1))
+            ];
+        }
+
+        return images;
+    }
+
+    function drawArtwork(
+        page,
+        image,
+        x,
+        y,
+        size
+    ) {
+        page.drawImage(image, {
+            x: x - size / 2,
+            y: y - size / 2,
+            width: size,
+            height: size
+        });
+    }
+
+    function decorate(
+        page,
+        theme,
+        W,
+        H,
+        artwork
+    ) {
+        page.drawRectangle({
+            x: 13,
+            y: 13,
+            width: W - 26,
+            height: H - 26,
+            borderColor: hex(THEMES[theme].accent),
+            borderWidth: 1.5
+        });
+
+        // Deliberately small and ink-friendly.
+        // Left bottom remains clear for QR code.
+        const left = [
+            [56, 548],
+            [83, 465],
+            [56, 380],
+            [83, 295]
+        ];
+
+        const right = [
+            [W - 56, 548],
+            [W - 83, 465],
+            [W - 56, 380],
+            [W - 83, 295],
+            [W - 56, 210],
+            [W - 83, 112]
+        ];
+
+        for (const side of [left, right]) {
+            side.forEach(([x, y], index) => {
+                let type;
+
+                if (theme === 'classic') {
+                    type = 'paw';
+                } else if (theme === 'halloween') {
+                    type = index % 2
+                        ? 'halloweenPaw'
+                        : 'pumpkin';
+                } else if (theme === 'thanksgiving') {
+                    type = index % 2
+                        ? 'leaf'
+                        : 'turkey';
+                } else {
+                    type = index % 2
+                        ? 'gift'
+                        : 'tree';
+                }
+
+                const image =
+                    artwork[type][index % 2];
+
+                const size =
+                    type === 'paw' ? 43 :
+                    type === 'halloweenPaw' ? 36 :
+                    type === 'pumpkin' ? 45 :
+                    type === 'turkey' ? 47 :
+                    type === 'leaf' ? 38 :
+                    type === 'tree' ? 49 : 42;
+
+                drawArtwork(
+                    page,
+                    image,
+                    x,
+                    y,
+                    size
+                );
+            });
+        }
+    }
+
+    // ==================================================
+    // TEXT HELPERS
+    // ==================================================
+
+    function hex(value) {
+        const h = value.replace('#', '');
+
+        return PDFLib.rgb(
+            parseInt(h.slice(0, 2), 16) / 255,
+            parseInt(h.slice(2, 4), 16) / 255,
+            parseInt(h.slice(4, 6), 16) / 255
         );
+    }
 
-        // Black QR modules.
-        ctx.fillStyle =
-            '#000000';
+    function fittedText(
+        page,
+        text,
+        font,
+        size,
+        minSize,
+        maxWidth,
+        y,
+        ink,
+        centerX
+    ) {
+        text = String(text || '');
 
-        for (
-            let row = 0;
-            row < moduleCount;
-            row++
+        while (
+            size > minSize &&
+            font.widthOfTextAtSize(text, size) > maxWidth
         ) {
-            for (
-                let col = 0;
-                col < moduleCount;
-                col++
+            size--;
+        }
+
+        const words = text.split(/\s+/);
+        const lines = [];
+        let current = '';
+
+        for (const word of words) {
+            const next = current
+                ? current + ' ' + word
+                : word;
+
+            if (
+                current &&
+                font.widthOfTextAtSize(next, size) > maxWidth
             ) {
-                if (
-                    qr.isDark(
-                        row,
-                        col
-                    )
-                ) {
+                lines.push(current);
+                current = word;
+            } else {
+                current = next;
+            }
+        }
+
+        if (current) lines.push(current);
+
+        lines.slice(0, 3).forEach((value, index) => {
+            const width = font.widthOfTextAtSize(
+                value,
+                size
+            );
+
+            page.drawText(value, {
+                x: centerX - width / 2,
+                y: y - index * size * 1.15,
+                font,
+                size,
+                color: ink
+            });
+        });
+    }
+
+    function splitDogName(fullName) {
+        const parts = fullName.trim().split(/\s+/);
+
+        if (parts.length < 3) {
+            return {
+                litter: '',
+                dog: fullName
+            };
+        }
+
+        return {
+            litter: parts.slice(0, -1).join(' '),
+            dog: parts[parts.length - 1]
+        };
+    }
+
+    // ==================================================
+    // QR CODE
+    // ==================================================
+
+    function qrPng(url) {
+        const qr = qrcode(0, 'H');
+
+        qr.addData(url);
+        qr.make();
+
+        const count = qr.getModuleCount();
+        const quiet = 4;
+        const scale = 8;
+        const total = (count + quiet * 2) * scale;
+
+        const canvas = document.createElement('canvas');
+
+        canvas.width = total;
+        canvas.height = total;
+
+        const ctx = canvas.getContext('2d');
+
+        if (!ctx) {
+            throw new Error('Cannot create QR code canvas.');
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, total, total);
+
+        ctx.fillStyle = '#000000';
+
+        for (let row = 0; row < count; row++) {
+            for (let col = 0; col < count; col++) {
+                if (qr.isDark(row, col)) {
                     ctx.fillRect(
-                        (
-                            col +
-                            quietZone
-                        ) *
-                            moduleSize,
-
-                        (
-                            row +
-                            quietZone
-                        ) *
-                            moduleSize,
-
-                        moduleSize,
-                        moduleSize
+                        (col + quiet) * scale,
+                        (row + quiet) * scale,
+                        scale,
+                        scale
                     );
                 }
             }
         }
 
-        return dataUrlToUint8Array(
-            canvas.toDataURL(
-                'image/png'
-            )
-        );
+        return canvas.toDataURL('image/png');
     }
 
-    // =========================================================================
-    // DATA URL -> UINT8ARRAY
-    // =========================================================================
+    // ==================================================
+    // BUILD PDF
+    // ==================================================
 
-    function dataUrlToUint8Array(
-        dataUrl
+    async function buildPdf(
+        dogs,
+        theme,
+        logoBytes
     ) {
-        const base64 =
-            dataUrl.split(
-                ','
-            )[1];
+        const pdf = await PDFLib.PDFDocument.create();
 
-        const binary =
-            atob(
-                base64
+        const titleFont = await pdf.embedFont(
+            PDFLib.StandardFonts.TimesRomanBold
+        );
+
+        const bodyFont = await pdf.embedFont(
+            PDFLib.StandardFonts.Helvetica
+        );
+
+        const boldFont = await pdf.embedFont(
+            PDFLib.StandardFonts.HelveticaBold
+        );
+
+        const logo = await pdf.embedPng(logoBytes);
+
+        // Generate the artwork once per PDF.
+        const artwork = await createArtworkImages(
+            pdf,
+            theme
+        );
+
+        const W = 792;
+        const H = 612;
+        const center = W / 2;
+
+        const black = hex('#111111');
+        const accent = hex(THEMES[theme].accent);
+
+        for (let i = 0; i < dogs.length; i++) {
+            const dog = dogs[i];
+
+            status(
+                `Building sign ${i + 1} of ${dogs.length}...`
             );
 
-        const bytes =
-            new Uint8Array(
-                binary.length
+            const page = pdf.addPage([W, H]);
+
+            page.drawRectangle({
+                x: 0,
+                y: 0,
+                width: W,
+                height: H,
+                color: PDFLib.rgb(1, 1, 1)
+            });
+
+            decorate(
+                page,
+                theme,
+                W,
+                H,
+                artwork
             );
 
-        for (
-            let i = 0;
-            i < binary.length;
-            i++
-        ) {
-            bytes[i] =
-                binary.charCodeAt(
-                    i
+            const names = splitDogName(dog.name);
+
+            if (names.litter) {
+                fittedText(
+                    page,
+                    names.litter,
+                    titleFont,
+                    38,
+                    23,
+                    560,
+                    490,
+                    accent,
+                    center
                 );
+
+                fittedText(
+                    page,
+                    names.dog,
+                    titleFont,
+                    58,
+                    30,
+                    560,
+                    415,
+                    black,
+                    center
+                );
+            } else {
+                fittedText(
+                    page,
+                    names.dog,
+                    titleFont,
+                    58,
+                    30,
+                    560,
+                    460,
+                    black,
+                    center
+                );
+            }
+
+            fittedText(
+                page,
+                dog.breed,
+                bodyFont,
+                29,
+                18,
+                550,
+                345,
+                black,
+                center
+            );
+
+            fittedText(
+                page,
+                dog.sex,
+                bodyFont,
+                29,
+                18,
+                450,
+                286,
+                black,
+                center
+            );
+
+            fittedText(
+                page,
+                `born ${dog.dob}`,
+                bodyFont,
+                29,
+                18,
+                450,
+                227,
+                black,
+                center
+            );
+
+            // ------------------------------------------
+            // QR CODE - BOTTOM LEFT
+            // ------------------------------------------
+
+            const qrImage = await pdf.embedPng(
+                qrPng(dog.url)
+            );
+
+            const qrX = 54;
+            const qrY = 57;
+            const qrSize = 112;
+
+            page.drawRectangle({
+                x: qrX - 4,
+                y: qrY - 4,
+                width: qrSize + 8,
+                height: qrSize + 8,
+                color: PDFLib.rgb(1, 1, 1)
+            });
+
+            page.drawImage(qrImage, {
+                x: qrX,
+                y: qrY,
+                width: qrSize,
+                height: qrSize
+            });
+
+            fittedText(
+                page,
+                'Scan here for more info',
+                boldFont,
+                11,
+                9,
+                160,
+                39,
+                black,
+                qrX + qrSize / 2
+            );
+
+            // ------------------------------------------
+            // OFFICIAL AFH LOGO - BOTTOM CENTER
+            // ------------------------------------------
+
+            const ratio = Math.min(
+                190 / logo.width,
+                105 / logo.height
+            );
+
+            const logoW = logo.width * ratio;
+            const logoH = logo.height * ratio;
+
+            page.drawImage(logo, {
+                x: center - logoW / 2,
+                y: 42,
+                width: logoW,
+                height: logoH
+            });
         }
 
-        return bytes;
+        return pdf.save();
     }
 
-    // =========================================================================
-    // NORMALIZE DATE
-    //
-    // 06/26/2026 -> 6/26/2026
-    // =========================================================================
+    // ==================================================
+    // DOWNLOAD
+    // ==================================================
 
-    function normalizeDate(
-        value
-    ) {
-        const parts =
-            value.split(
-                '/'
-            );
+    function downloadPdf(bytes, filename) {
+        const blob = new Blob([bytes], {
+            type: 'application/pdf'
+        });
 
-        if (
-            parts.length !== 3
-        ) {
-            return value;
-        }
+        const url = URL.createObjectURL(blob);
 
-        const month =
-            Number(
-                parts[0]
-            );
+        const link = document.createElement('a');
 
-        const day =
-            Number(
-                parts[1]
-            );
+        link.href = url;
+        link.download = filename;
+        link.style.display = 'none';
 
-        const year =
-            parts[2];
-
-        return (
-            `${month}/${day}/${year}`
-        );
-    }
-
-    // =========================================================================
-    // DOWNLOAD PDF
-    // =========================================================================
-
-    function downloadPdf(
-        pdfBytes,
-        filename
-    ) {
-        const blob =
-            new Blob(
-                [pdfBytes],
-                {
-                    type:
-                        'application/pdf'
-                }
-            );
-
-        const url =
-            URL.createObjectURL(
-                blob
-            );
-
-        const link =
-            document.createElement(
-                'a'
-            );
-
-        link.href =
-            url;
-
-        link.download =
-            filename;
-
-        link.style.display =
-            'none';
-
-        document.body
-            .appendChild(
-                link
-            );
-
+        document.body.appendChild(link);
         link.click();
-
         link.remove();
 
-        setTimeout(
-            () => {
-                URL.revokeObjectURL(
-                    url
-                );
-            },
-            5000
-        );
+        setTimeout(() => {
+            URL.revokeObjectURL(url);
+        }, 5000);
     }
-
-    // =========================================================================
-    // BUTTON STATE
-    // =========================================================================
-
-    function setButtonState(
-        text,
-        disabled
-    ) {
-        button.textContent =
-            text;
-
-        button.disabled =
-            disabled;
-
-        if (disabled) {
-            button.style.opacity =
-                '0.82';
-
-            button.style.cursor =
-                'wait';
-
-        } else {
-            button.style.opacity =
-                '1';
-
-            button.style.cursor =
-                'pointer';
-
-            button.style.background =
-                '#17365d';
-        }
-    }
-
-    // =========================================================================
-    // HELPERS
-    // =========================================================================
-
-    function sleep(
-        milliseconds
-    ) {
-        return new Promise(
-            resolve =>
-                setTimeout(
-                    resolve,
-                    milliseconds
-                )
-        );
-    }
-
-    function getLocalDateString() {
-        const now =
-            new Date();
-
-        const year =
-            now.getFullYear();
-
-        const month =
-            String(
-                now.getMonth() + 1
-            ).padStart(
-                2,
-                '0'
-            );
-
-        const day =
-            String(
-                now.getDate()
-            ).padStart(
-                2,
-                '0'
-            );
-
-        return (
-            `${year}-${month}-${day}`
-        );
-    }
-
-    // =========================================================================
-    // STARTUP
-    // =========================================================================
 
     console.log(
-        `%cAFH Dog Sign PDF Generator v${SCRIPT_VERSION} loaded.`,
-        'color:#17365d;font-weight:bold;font-size:14px;'
+        `AFH Dog Sign Generator v${VERSION} loaded`
     );
-
 })();
