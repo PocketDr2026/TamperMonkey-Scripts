@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         AFH - Available Dogs Sign PDF Generator
 // @namespace    https://aforeverhome.org/
-// @version      1.3.4
+// @version      1.3.5
 // @description  Printable AFH dog signs with seasonal illustrations
 // @author       Hunter Mihalick (PocketDr2026), Leslie Bloxam
 // @homepageURL  https://github.com/PocketDr2026/TamperMonkey-Scripts
@@ -21,7 +21,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.3.4';
+    const VERSION = '1.3.5';
     const BASE = 'https://aforeverhome.org';
     const GALLERY = BASE + '/available-dogs/';
     const LOGO_URL =
@@ -517,23 +517,6 @@
         }
 
         // ----------------------------------------------
-        // PAW PRINT
-        // ----------------------------------------------
-
-        if (type === 'paw') {
-            const ink = variant % 2
-                ? '#b8b8b8'
-                : '#626262';
-
-            ellipse(0, 19, 27, 23, ink);
-
-            ellipse(-34, -14, 12, 16, ink);
-            ellipse(-12, -31, 12, 17, ink);
-            ellipse(15, -31, 12, 17, ink);
-            ellipse(36, -13, 12, 16, ink);
-        }
-
-        // ----------------------------------------------
         // HALLOWEEN PAW
         // ----------------------------------------------
 
@@ -837,7 +820,9 @@
         let types;
 
         if (theme === 'classic') {
-            types = ['paw'];
+            // Classic paws are drawn as PDF vector
+            // outlines (see drawClassicPaws).
+            types = [];
         } else if (theme === 'halloween') {
             types = ['pumpkin', 'halloweenPaw'];
         } else if (theme === 'thanksgiving') {
@@ -873,6 +858,156 @@
         });
     }
 
+    // ==================================================
+    // CLASSIC PAWS - HOLLOW VECTOR OUTLINES
+    //
+    // Thin black outlines with unfilled interiors to
+    // save printer ink. Two paws on the left (above
+    // the QR code) and three on the right, each set
+    // evenly spaced along its side.
+    // ==================================================
+
+    // Size 160 draws a paw about 95 x 91pt. Paws start
+    // at the max size, hugging the border, and shrink
+    // together (per sign) only when a long name or
+    // breed would bring text within the content gap.
+    const CLASSIC_PAW_MAX_SIZE = 160;
+    const CLASSIC_PAW_MIN_SIZE = 80;
+    const CLASSIC_PAW_LINE = 1.25;
+    const CLASSIC_PAW_BORDER_GAP = 8;
+    const CLASSIC_PAW_CONTENT_GAP = 12;
+
+    // Paw shapes on a 160 x 160 design grid centered
+    // on 0,0 (y grows downward): [x, y, rx, ry].
+    const CLASSIC_PAW_SHAPES = [
+        [0, 19, 27, 23],
+        [-34, -14, 12, 16],
+        [-12, -31, 12, 17],
+        [15, -31, 12, 17],
+        [36, -13, 12, 16]
+    ];
+
+    // Outline extents on the design grid.
+    const CLASSIC_PAW_EXTENT = {
+        left: Math.min(...CLASSIC_PAW_SHAPES.map(s => s[0] - s[2])),
+        right: Math.max(...CLASSIC_PAW_SHAPES.map(s => s[0] + s[2])),
+        top: Math.min(...CLASSIC_PAW_SHAPES.map(s => s[1] - s[3])),
+        bottom: Math.max(...CLASSIC_PAW_SHAPES.map(s => s[1] + s[3]))
+    };
+
+    // Vertical slot centers: 2 evenly spaced above the
+    // QR code on the left, 3 along the full right side.
+    function classicPawSlots(W, H) {
+        function spread(bottom, top, count) {
+            const step = (top - bottom) / count;
+
+            return Array.from(
+                { length: count },
+                (_, i) => top - step * (i + 0.5)
+            );
+        }
+
+        const border = 13;
+
+        // QR white box top = 57 + 112 + 4 = 173.
+        const qrTop = 175;
+
+        return {
+            left: spread(qrTop, H - border, 2),
+            right: spread(border, H - border, 3)
+        };
+    }
+
+    // Paw outline boxes (PDF coordinates) at `size`:
+    // outer edge held BORDER_GAP inside the border,
+    // vertically centered on each slot.
+    function classicPawLayout(W, H, size) {
+        const s = size / 160;
+        const half = CLASSIC_PAW_LINE / 2;
+        const inner = 13 + 0.75 + CLASSIC_PAW_BORDER_GAP;
+        const e = CLASSIC_PAW_EXTENT;
+        const slots = classicPawSlots(W, H);
+        const paws = [];
+
+        function add(cx, slotY) {
+            // design y grows down; PDF y grows up
+            const cy = slotY + ((e.top + e.bottom) / 2) * s;
+
+            paws.push({
+                cx,
+                cy,
+                x0: cx + e.left * s - half,
+                x1: cx + e.right * s + half,
+                y0: cy - e.bottom * s - half,
+                y1: cy - e.top * s + half
+            });
+        }
+
+        for (const y of slots.left) {
+            add(inner - e.left * s + half, y);
+        }
+
+        for (const y of slots.right) {
+            add(W - inner - e.right * s - half, y);
+        }
+
+        return paws;
+    }
+
+    // Largest size (max -> min) whose five paws all
+    // keep CONTENT_GAP from every obstacle box.
+    function classicPawSize(W, H, obstacles) {
+        const gap = CLASSIC_PAW_CONTENT_GAP;
+
+        for (
+            let size = CLASSIC_PAW_MAX_SIZE;
+            size > CLASSIC_PAW_MIN_SIZE;
+            size -= 2
+        ) {
+            const clear = classicPawLayout(W, H, size).every(
+                p => obstacles.every(o =>
+                    p.x1 + gap <= o.x0 ||
+                    o.x1 + gap <= p.x0 ||
+                    p.y1 + gap <= o.y0 ||
+                    o.y1 + gap <= p.y0
+                )
+            );
+
+            if (clear) return size;
+        }
+
+        return CLASSIC_PAW_MIN_SIZE;
+    }
+
+    function drawClassicPaw(page, cx, cy, size) {
+        const scale = size / 160;
+        const ink = PDFLib.rgb(0, 0, 0);
+
+        for (const [x, y, rx, ry] of CLASSIC_PAW_SHAPES) {
+            // No `color` option: outline only, no fill.
+            page.drawEllipse({
+                x: cx + x * scale,
+                y: cy - y * scale,
+                xScale: rx * scale,
+                yScale: ry * scale,
+                borderColor: ink,
+                borderWidth: CLASSIC_PAW_LINE
+            });
+        }
+    }
+
+    // Drawn after the sign content so the paws can be
+    // sized around the actual text, QR code and logo.
+    function drawClassicPaws(page, W, H, obstacles) {
+        const size = classicPawSize(W, H, obstacles);
+
+        for (const p of classicPawLayout(W, H, size)) {
+            drawClassicPaw(page, p.cx, p.cy, size);
+        }
+
+        return size;
+    }
+
     function decorate(
         page,
         theme,
@@ -888,6 +1023,12 @@
             borderColor: hex(THEMES[theme].accent),
             borderWidth: 1.5
         });
+
+        // Classic paws are drawn by buildPdf after the
+        // sign content (see drawClassicPaws).
+        if (theme === 'classic') {
+            return;
+        }
 
         // Deliberately small and ink-friendly.
         // Left bottom remains clear for QR code.
@@ -911,9 +1052,7 @@
             side.forEach(([x, y], index) => {
                 let type;
 
-                if (theme === 'classic') {
-                    type = 'paw';
-                } else if (theme === 'halloween') {
+                if (theme === 'halloween') {
                     type = index % 2
                         ? 'halloweenPaw'
                         : 'pumpkin';
@@ -931,7 +1070,6 @@
                     artwork[type][index % 2];
 
                 const size =
-                    type === 'paw' ? 43 :
                     type === 'halloweenPaw' ? 36 :
                     type === 'pumpkin' ? 45 :
                     type === 'turkey' ? 47 :
@@ -1005,20 +1143,40 @@
 
         if (current) lines.push(current);
 
+        // Boxes of the drawn lines (used by Classic
+        // paw sizing; ignored by other templates).
+        const ascent = font.heightAtSize(size, {
+            descender: false
+        });
+        const descent = font.heightAtSize(size) - ascent;
+        const boxes = [];
+
         lines.slice(0, 3).forEach((value, index) => {
             const width = font.widthOfTextAtSize(
                 value,
                 size
             );
 
+            const lineX = centerX - width / 2;
+            const lineY = y - index * size * 1.15;
+
             page.drawText(value, {
-                x: centerX - width / 2,
-                y: y - index * size * 1.15,
+                x: lineX,
+                y: lineY,
                 font,
                 size,
                 color: ink
             });
+
+            boxes.push({
+                x0: lineX,
+                x1: lineX + width,
+                y0: lineY - descent,
+                y1: lineY + ascent
+            });
         });
+
+        return boxes;
     }
 
     function splitDogName(fullName) {
@@ -1147,10 +1305,14 @@
                 artwork
             );
 
+            // Boxes of everything the Classic paws must
+            // stay clear of on this sign.
+            const content = [];
+
             const names = splitDogName(dog.name);
 
             if (names.litter) {
-                fittedText(
+                content.push(...fittedText(
                     page,
                     names.litter,
                     titleFont,
@@ -1160,9 +1322,9 @@
                     490,
                     accent,
                     center
-                );
+                ));
 
-                fittedText(
+                content.push(...fittedText(
                     page,
                     names.dog,
                     titleFont,
@@ -1172,9 +1334,9 @@
                     415,
                     black,
                     center
-                );
+                ));
             } else {
-                fittedText(
+                content.push(...fittedText(
                     page,
                     names.dog,
                     titleFont,
@@ -1184,10 +1346,10 @@
                     460,
                     black,
                     center
-                );
+                ));
             }
 
-            fittedText(
+            content.push(...fittedText(
                 page,
                 dog.breed,
                 bodyFont,
@@ -1197,9 +1359,9 @@
                 345,
                 black,
                 center
-            );
+            ));
 
-            fittedText(
+            content.push(...fittedText(
                 page,
                 dog.sex,
                 bodyFont,
@@ -1209,9 +1371,9 @@
                 286,
                 black,
                 center
-            );
+            ));
 
-            fittedText(
+            content.push(...fittedText(
                 page,
                 `born ${dog.dob}`,
                 bodyFont,
@@ -1221,7 +1383,7 @@
                 227,
                 black,
                 center
-            );
+            ));
 
             // ------------------------------------------
             // QR CODE - BOTTOM LEFT
@@ -1250,7 +1412,14 @@
                 height: qrSize
             });
 
-            fittedText(
+            content.push({
+                x0: qrX - 4,
+                x1: qrX + qrSize + 4,
+                y0: qrY - 4,
+                y1: qrY + qrSize + 4
+            });
+
+            content.push(...fittedText(
                 page,
                 'Scan here for more info',
                 boldFont,
@@ -1260,7 +1429,7 @@
                 39,
                 black,
                 qrX + qrSize / 2
-            );
+            ));
 
             // ------------------------------------------
             // OFFICIAL AFH LOGO - BOTTOM CENTER
@@ -1280,6 +1449,21 @@
                 width: logoW,
                 height: logoH
             });
+
+            content.push({
+                x0: center - logoW / 2,
+                x1: center + logoW / 2,
+                y0: 42,
+                y1: 42 + logoH
+            });
+
+            // ------------------------------------------
+            // CLASSIC PAWS - sized around the content
+            // ------------------------------------------
+
+            if (theme === 'classic') {
+                drawClassicPaws(page, W, H, content);
+            }
         }
 
         return pdf.save();
